@@ -36,9 +36,11 @@ jobs:
       - name: Verify access to Azure Web App
         env:
           WEBAPP_NAME: ${{ vars.AZURE_WEBAPP_NAME }}
+          RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
         run: |
           az webapp show \
             --name "$WEBAPP_NAME" \
+            --resource-group "$RESOURCE_GROUP" \
             --query "{Name:name,State:state}" \
             --output table
 
