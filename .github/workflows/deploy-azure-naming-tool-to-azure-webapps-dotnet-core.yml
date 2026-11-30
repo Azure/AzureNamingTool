@@ -1,17 +1,17 @@
-# This workflow will build and push a .NET Core app to an Azure Web App when a commit is pushed to your default branch.
+# This workflow will build and push a .NET Core app to an Azure Web App when manually triggered from the main branch.
 #
 # This workflow assumes you have already created the target Azure App Service web app.
 # For instructions see https://docs.microsoft.com/en-us/azure/app-service/quickstart-dotnetcore?tabs=net60&pivots=development-environment-vscode
 #
 # To configure this workflow:
 #
-# 1. Download the Publish Profile for your Azure Web App. You can download this file from the Overview page of your Web App in the Azure Portal.
-#    For more information: https://docs.microsoft.com/en-us/azure/app-service/deploy-github-actions?tabs=applevel#generate-deployment-credentials
+# 1. Configure a user-assigned managed identity with a federated identity credential for the GitHub environment 'production'.
+#    Assign the Website Contributor role at the scope of the target Azure Web App.
+#    For more information: https://learn.microsoft.com/en-us/azure/app-service/deploy-github-actions?tabs=openid
 #
-# 2. Create a secret in your repository named AZURE_WEBAPP_PUBLISH_PROFILE, paste the publish profile contents as the value of the secret.
-#    For instructions on obtaining the publish profile see: https://docs.microsoft.com/azure/app-service/deploy-github-actions#configure-the-github-secret
+# 2. Create the AZURE_CLIENT_ID, AZURE_TENANT_ID and AZURE_SUBSCRIPTION_ID secrets in the 'production' environment.
 #
-# 3. Create a secret in your repository named AZURE_WEBAPP_NAME, and update the value to the name of your Azure App Service.
+# 3. Create the AZURE_WEBAPP_NAME variable in the 'production' environment with the name of your Azure Web App.
 #
 # For more information on GitHub Actions for Azure: https://github.com/Azure/Actions
 # For more information on the Azure Web Apps Deploy action: https://github.com/Azure/webapps-deploy
@@ -24,8 +24,6 @@ env:
   DOTNET_VERSION: '10.0.x'                 # set this to the .NET Core version to use
 
 on:
-  push:
-    branches: [ "main" ]
   workflow_dispatch:
   
 defaults:
@@ -36,29 +34,11 @@ permissions:
   contents: read
                 
 jobs:
-  check-secrets:
-      runs-on: ubuntu-latest
-      defaults:
-        run:
-          working-directory: src    
-      outputs:
-        secrets-valid: ${{ steps.secrets-valid.outputs.isvalid }}
-      steps:
-        - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        - id: secrets-valid
-          env: 
-            azure-webapp-name: ${{ secrets.AZURE_WEBAPP_NAME }}
-            azure-webapp-publish-profile: ${{ secrets.AZURE_WEBAPP_PUBLISH_PROFILE }}
-          if: (env.azure-webapp-name != null && env.azure-webapp-publish-profile != null)
-          run: echo 'isvalid=true' >> $GITHUB_OUTPUT
-            
   build:
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: src    
-    needs: [check-secrets]
-    if: needs.check-secrets.outputs.secrets-valid == 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up .NET Core
@@ -88,26 +68,51 @@ jobs:
   deploy: 
     defaults:
       run:
-        working-directory: ready/AzNamingTool 
+        working-directory: .
     permissions:
-      contents: none
+      contents: read
+      id-token: write
     runs-on: ubuntu-latest
-    needs: [build,check-secrets]
-    if: needs.check-secrets.outputs.secrets-valid == 'true'
+    needs: [build]
+    if: github.ref == 'refs/heads/main'
     environment:
-      name: 'Development'
+      name: 'production'
       url: ${{ steps.deploy-to-webapp.outputs.webapp-url }}
 
     steps:
+      - name: Check deployment configuration
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          AZURE_WEBAPP_NAME: ${{ vars.AZURE_WEBAPP_NAME }}
+        run: |
+          for name in AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID AZURE_WEBAPP_NAME; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing deployment configuration: $name"
+              exit 1
+            fi
+          done
+
       - name: Download artifact from build job
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: .net-app
 
+      - name: Authenticate to Azure using OIDC
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
       - name: Deploy to Azure Web App
         id: deploy-to-webapp
         uses: azure/webapps-deploy@02a81bead70021f5284939794bcec79c271ab383 # v3.0.8
         with:
-          app-name: ${{ secrets.AZURE_WEBAPP_NAME }}
-          publish-profile: ${{ secrets.AZURE_WEBAPP_PUBLISH_PROFILE }}
+          app-name: ${{ vars.AZURE_WEBAPP_NAME }}
           package: ${{ env.AZURE_WEBAPP_PACKAGE_PATH }}
+
+      - name: Azure Logout
+        if: always()
+        run: az logout
